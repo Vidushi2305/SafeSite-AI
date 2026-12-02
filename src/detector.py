@@ -202,22 +202,31 @@ class SafeSiteDetector:
 
     def detect_image(
         self,
-        image_input,
+        image_input=None,
+        image_path=None,
         output_path=None,
         conf=None,
         iou=None,
         enable_ocular_zoom=True,
+        ocular_zoom=None,
     ):
-        """Accepts file path or BGR numpy array; returns (annotated_image, detections)."""
+        """Accepts file path (str/Path) or BGR numpy array; returns (annotated_image, detections)."""
+        source = image_input if image_input is not None else image_path
+        if source is None:
+            raise ValueError("Either image_input or image_path must be provided.")
+
+        zoom = ocular_zoom if ocular_zoom is not None else enable_ocular_zoom
         active_conf = self.confidence if conf is None else conf
         active_iou = self.iou if iou is None else iou
 
-        if isinstance(image_input, np.ndarray):
-            frame_bgr = image_input.copy()
-        else:
-            frame_bgr = cv2.imread(str(image_input))
+        if isinstance(source, np.ndarray):
+            frame_bgr = source.copy()
+        elif isinstance(source, (str, Path)):
+            frame_bgr = cv2.imread(str(source))
             if frame_bgr is None:
-                raise ValueError(f"Could not read image: {image_input}")
+                raise ValueError(f"Could not read image: {source}")
+        else:
+            raise TypeError(f"Unsupported image input type: {type(source).__name__}")
 
         results = self.model.predict(
             source=frame_bgr,
@@ -238,7 +247,7 @@ class SafeSiteDetector:
                 "source": "full_frame",
             })
 
-        if enable_ocular_zoom:
+        if zoom:
             detections.extend(
                 self._run_ocular_zoom_pass(frame_bgr, detections, active_conf, active_iou)
             )
@@ -258,7 +267,9 @@ class SafeSiteDetector:
         conf=None,
         iou=None,
         frame_stride=2,
+        stride=None,
         enable_ocular_zoom=False,
+        ocular_zoom=None,
         progress_callback=None,
     ):
         """
@@ -267,6 +278,8 @@ class SafeSiteDetector:
         """
         active_conf = self.confidence if conf is None else conf
         active_iou = self.iou if iou is None else iou
+        active_stride = max(1, stride if stride is not None else frame_stride)
+        zoom = ocular_zoom if ocular_zoom is not None else enable_ocular_zoom
 
         cap = cv2.VideoCapture(str(video_path))
         if not cap.isOpened():
@@ -279,7 +292,7 @@ class SafeSiteDetector:
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         total_source_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
-        effective_fps = max(1.0, fps / max(1, frame_stride))
+        effective_fps = max(1.0, fps / active_stride)
         output = cv2.VideoWriter(
             str(output_path),
             cv2.VideoWriter_fourcc(*"mp4v"),
@@ -311,7 +324,7 @@ class SafeSiteDetector:
                     break
 
                 raw_frame_idx += 1
-                if (raw_frame_idx - 1) % max(1, frame_stride) != 0:
+                if (raw_frame_idx - 1) % active_stride != 0:
                     continue
 
                 results = self.model.track(
@@ -343,7 +356,7 @@ class SafeSiteDetector:
                             "source": "bytetrack",
                         })
 
-                if enable_ocular_zoom:
+                if zoom:
                     detections.extend(
                         self._run_ocular_zoom_pass(frame, detections, active_conf, active_iou)
                     )
