@@ -1,5 +1,4 @@
 import tempfile
-import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -354,7 +353,7 @@ with st.sidebar:
     st.markdown("""
     <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.75rem; margin-bottom: 1.25rem;">
         <table class="spec-table">
-            <tr><td class="label">Architecture</td><td class="val">YOLO26n + ByteTrack</td></tr>
+            <tr><td class="label">Architecture</td><td class="val">YOLO26n</td></tr>
             <tr><td class="label">Weights</td><td class="val">models/best.pt</td></tr>
             <tr><td class="label">Classes</td><td class="val">12 Classes</td></tr>
             <tr><td class="label">Input Scale</td><td class="val">640 x 640</td></tr>
@@ -402,7 +401,6 @@ with st.sidebar:
     st.markdown("""
     <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.75rem; font-size: 0.82rem; color: #475569; line-height: 1.5;">
         <strong>IoA Worker Binding:</strong> Associates PPE &amp; violations directly to enclosing Worker IDs.<br>
-        <strong>ByteTrack Video IDs:</strong> Deduplicates stationary workers across frames.<br>
         <strong>Ocular Zoom:</strong> Two-stage head crop boosts small eye-gear recall.
     </div>
     """, unsafe_allow_html=True)
@@ -415,10 +413,9 @@ ocular_pill_txt = "OCULAR ZOOM: Active" if ocular_zoom else "OCULAR ZOOM: Standb
 st.markdown(f"""
 <div class="hero-banner">
     <h1 class="hero-title">SafeSite AI — Construction PPE &amp; Violation Detection</h1>
-    <p class="hero-subtitle">Automated visual compliance monitoring, ByteTrack worker re-identification, and per-worker safety telemetry powered by fine-tuned YOLO26n.</p>
+    <p class="hero-subtitle">Automated visual compliance monitoring, IoA worker-gear binding, and per-worker safety telemetry powered by fine-tuned YOLO26n.</p>
     <div class="hero-pills">
         <span class="hero-pill pill-emerald">MODEL: YOLO26n (73.43% mAP@50)</span>
-        <span class="hero-pill pill-amber">TRACKER: ByteTrack Multi-Object</span>
         <span class="hero-pill {ocular_pill_cls}">{ocular_pill_txt}</span>
     </div>
 </div>
@@ -426,9 +423,8 @@ st.markdown(f"""
 
 
 # ---------------- MAIN NAVIGATION TABS ----------------
-tab_image, tab_video, tab_metrics = st.tabs([
+tab_image, tab_metrics = st.tabs([
     "Image Inspection",
-    "Video Analysis (ByteTrack)",
     "Validation & Dataset Metrics"
 ])
 
@@ -732,237 +728,7 @@ with tab_image:
 
 
 # ==============================================================================
-# TAB 2: VIDEO ANALYSIS (BYTETRACK MULTI-OBJECT TRACKING)
-# ==============================================================================
-with tab_video:
-    st.markdown("<h3 style='font-size: 1.1rem; font-weight: 600; color: #0F172A; margin-bottom: 0.75rem;'>Video Stream Inspection &amp; Persistent Worker Tracking</h3>", unsafe_allow_html=True)
-
-    col_vup, col_stride = st.columns([2.5, 1])
-    with col_vup:
-        uploaded_video = st.file_uploader(
-            "Select video file for ByteTrack sequential analysis",
-            type=["mp4", "avi", "mov"],
-            key="video_uploader"
-        )
-    with col_stride:
-        frame_stride = st.slider(
-            "Frame Sampling Stride (k)",
-            min_value=1,
-            max_value=10,
-            value=2,
-            step=1,
-            help="Process every k-th frame to balance temporal resolution and CPU speed."
-        )
-
-    if uploaded_video:
-        col_vbtn, _ = st.columns([1, 4])
-        with col_vbtn:
-            run_video = st.button("Analyze Video with ByteTrack", type="primary", use_container_width=True)
-
-        if run_video:
-            try:
-                detector = load_detector_model("models/best.pt")
-
-                with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp_input:
-                    tmp_input.write(uploaded_video.getvalue())
-                    input_video_path = tmp_input.name
-
-                output_video_path = OUTPUTS_DIR / "annotated_video.mp4"
-
-                with st.spinner("Running YOLO26n + ByteTrack persistent worker tracking..."):
-                    start_time = time.time()
-                    video_results = detector.detect_video(
-                        video_path=input_video_path,
-                        output_path=str(output_video_path),
-                        conf=confidence,
-                        iou=iou_threshold,
-                        frame_stride=frame_stride,
-                        enable_ocular_zoom=ocular_zoom
-                    )
-                    elapsed = time.time() - start_time
-
-                processed_cnt = video_results.get("processed_frames", 0)
-                total_cnt = video_results.get("total_frames_read", processed_cnt)
-
-                st.success(
-                    f"Processed {processed_cnt} sampled frames "
-                    f"(out of {total_cnt} total frames) in {elapsed:.1f}s "
-                    f"({processed_cnt / max(elapsed, 0.01):.1f} effective fps)"
-                )
-
-                timeline_data = video_results.get("timeline", [])
-                timeline_df = pd.DataFrame(timeline_data)
-
-                # Harmonize timeline column names to safely prevent KeyErrors
-                if not timeline_df.empty:
-                    if "compliant_count" in timeline_df.columns and "compliant" not in timeline_df.columns:
-                        timeline_df["compliant"] = timeline_df["compliant_count"]
-                    elif "compliant" in timeline_df.columns and "compliant_count" not in timeline_df.columns:
-                        timeline_df["compliant_count"] = timeline_df["compliant"]
-
-                    if "violation_count" in timeline_df.columns and "violations" not in timeline_df.columns:
-                        timeline_df["violations"] = timeline_df["violation_count"]
-                    elif "violations" in timeline_df.columns and "violation_count" not in timeline_df.columns:
-                        timeline_df["violation_count"] = timeline_df["violations"]
-
-                raw_worker_profiles = video_results.get("worker_profiles", video_results.get("worker_summary", []))
-                worker_df = pd.DataFrame(raw_worker_profiles)
-
-                status_col = (
-                    "status" if "status" in worker_df.columns
-                    else ("Status" if "Status" in worker_df.columns else None)
-                )
-                non_compliant_workers = (
-                    int((worker_df[status_col] == "Non-Compliant").sum())
-                    if not worker_df.empty and status_col is not None else 0
-                )
-
-                avg_cr = (
-                    f"{timeline_df['compliance_ratio'].dropna().mean():.1f}%"
-                    if not timeline_df.empty and "compliance_ratio" in timeline_df.columns and timeline_df["compliance_ratio"].notna().any()
-                    else "N/A"
-                )
-
-                # Deduplicated Video KPI Cards
-                vk1, vk2, vk3, vk4 = st.columns(4)
-                with vk1:
-                    render_kpi("Unique Workers", str(video_results.get("unique_workers", 0)), "Deduplicated via ByteTrack IDs", COLOR_WORKER)
-                with vk2:
-                    render_kpi("Non-Compliant Workers", str(non_compliant_workers), "Unique workers with >=1 violation", COLOR_VIOLATION if non_compliant_workers > 0 else COLOR_COMPLIANT)
-                with vk3:
-                    render_kpi("Mean Compliance Ratio", avg_cr, "Average across sampled frames", COLOR_COMPLIANT)
-                with vk4:
-                    render_kpi("Frames Analyzed", str(processed_cnt), f"Stride k={frame_stride}", COLOR_NEUTRAL)
-
-                st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
-
-                # Per-Worker Compliance Cards & Audit Table
-                st.markdown("<p style='font-size: 0.9rem; font-weight: 600; color: #0F172A; margin-bottom: 0.4rem;'>Per-Worker Compliance Profile (ByteTrack Re-Identification)</p>", unsafe_allow_html=True)
-                if not worker_df.empty:
-                    # Render visual status cards for each tracked worker
-                    v_cards = ['<div class="worker-badge-grid">']
-                    for _, w_row in worker_df.iterrows():
-                        wid_val = w_row.get("worker_id", "N/A")
-                        w_status = w_row.get("status", w_row.get("Status", "Compliant"))
-                        w_frames = w_row.get("frames_seen", 0)
-                        w_comp = w_row.get("compliant_ppe", [])
-                        w_viol = w_row.get("violations", [])
-
-                        comp_txt = ", ".join(w_comp) if isinstance(w_comp, (list, set)) and len(w_comp) > 0 else (str(w_comp) if w_comp else "None")
-                        viol_txt = ", ".join(w_viol) if isinstance(w_viol, (list, set)) and len(w_viol) > 0 else (str(w_viol) if w_viol else "None")
-
-                        is_viol = (w_status == "Non-Compliant")
-                        badge_cls = "badge-violation" if is_viol else "badge-compliant"
-                        badge_label = "Violation" if is_viol else "Compliant"
-                        border_left = COLOR_VIOLATION if is_viol else COLOR_COMPLIANT
-
-                        v_cards.append(
-                            f'<div class="worker-status-card" style="border-left: 3px solid {border_left};">'
-                            f'  <div class="worker-card-header">'
-                            f'    <span class="worker-card-id">Worker #{wid_val} ({w_frames}f)</span>'
-                            f'    <span class="status-badge {badge_cls}">{badge_label}</span>'
-                            f'  </div>'
-                            f'  <div class="worker-card-gear">'
-                            f'    <strong>PPE:</strong> {comp_txt}<br>'
-                            f'    <strong>Alerts:</strong> {viol_txt}'
-                            f'  </div>'
-                            f'</div>'
-                        )
-                    v_cards.append("</div>")
-                    st.markdown("".join(v_cards), unsafe_allow_html=True)
-
-                    display_worker_df = worker_df.copy()
-                    rename_cols = {
-                        "worker_id": "Worker ID",
-                        "frames_seen": "Frames Tracked",
-                        "compliant_ppe": "Compliant PPE",
-                        "violations": "Violations",
-                        "status": "Compliance Status",
-                        "Status": "Compliance Status"
-                    }
-                    display_worker_df.rename(
-                        columns={k: v for k, v in rename_cols.items() if k in display_worker_df.columns},
-                        inplace=True
-                    )
-                    for col in ["Compliant PPE", "Violations", "compliant_ppe", "violations"]:
-                        if col in display_worker_df.columns:
-                            display_worker_df[col] = display_worker_df[col].apply(
-                                lambda v: ", ".join(v) if isinstance(v, (list, set)) and len(v) > 0 else ("None" if isinstance(v, (list, set)) else str(v))
-                            )
-                    st.dataframe(display_worker_df, use_container_width=True, hide_index=True)
-                else:
-                    st.info("No tracked workers detected across the sampled video frames.")
-
-                # Temporal Compliance Chart
-                if not timeline_df.empty and "timestamp_sec" in timeline_df.columns:
-                    st.markdown("<p style='font-size: 0.9rem; font-weight: 600; color: #0F172A; margin: 1rem 0 0.4rem 0;'>Temporal Compliance &amp; Violation Telemetry</p>", unsafe_allow_html=True)
-                    fig_tl = go.Figure()
-                    if "compliant" in timeline_df.columns:
-                        fig_tl.add_trace(go.Scatter(
-                            x=timeline_df["timestamp_sec"],
-                            y=timeline_df["compliant"],
-                            mode="lines+markers",
-                            name="Compliant PPE",
-                            line=dict(color=COLOR_COMPLIANT, width=2)
-                        ))
-                    if "violations" in timeline_df.columns:
-                        fig_tl.add_trace(go.Scatter(
-                            x=timeline_df["timestamp_sec"],
-                            y=timeline_df["violations"],
-                            mode="lines+markers",
-                            name="Violations",
-                            line=dict(color=COLOR_VIOLATION, width=2)
-                        ))
-                    fig_tl.update_layout(
-                        height=280,
-                        margin=dict(l=10, r=10, t=15, b=15),
-                        plot_bgcolor="#F8FAFC",
-                        paper_bgcolor="#FFFFFF",
-                        xaxis=dict(title="Video Timestamp (s)", showgrid=True, gridcolor="#E2E8F0"),
-                        yaxis=dict(title="Detections", showgrid=True, gridcolor="#E2E8F0", dtick=1),
-                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
-                    )
-                    st.plotly_chart(fig_tl, use_container_width=True, key="video_timeline_chart")
-
-                # Export Controls
-                if output_video_path.exists():
-                    with open(output_video_path, "rb") as v_file:
-                        video_bytes = v_file.read()
-
-                    vdl1, vdl2, vdl3 = st.columns([1.2, 1.2, 1.2])
-                    with vdl1:
-                        st.download_button(
-                            "Export Annotated MP4",
-                            data=video_bytes,
-                            file_name="safesite_bytetrack_annotated.mp4",
-                            mime="video/mp4",
-                            use_container_width=True
-                        )
-                    with vdl2:
-                        if not worker_df.empty:
-                            st.download_button(
-                                "Export Worker Audit CSV",
-                                data=worker_df.to_csv(index=False).encode("utf-8"),
-                                file_name="safesite_worker_audit.csv",
-                                mime="text/csv",
-                                use_container_width=True
-                            )
-                    with vdl3:
-                        if not timeline_df.empty:
-                            st.download_button(
-                                "Export Timeline Log CSV",
-                                data=timeline_df.to_csv(index=False).encode("utf-8"),
-                                file_name="safesite_video_timeline.csv",
-                                mime="text/csv",
-                                use_container_width=True
-                            )
-
-            except Exception as e:
-                st.error(f"Video analysis execution halted: {e}")
-
-
-# ==============================================================================
-# TAB 3: VALIDATION & DATASET METRICS
+# TAB 2: VALIDATION & DATASET METRICS
 # ==============================================================================
 with tab_metrics:
     st.markdown("<h3 style='font-size: 1.1rem; font-weight: 600; color: #0F172A; margin-bottom: 0.2rem;'>Validation Benchmark &amp; Class Performance</h3>", unsafe_allow_html=True)
