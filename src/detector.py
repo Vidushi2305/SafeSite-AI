@@ -163,38 +163,76 @@ class SafeSiteDetector:
         return extra_detections
 
     def _draw_annotations(self, frame_bgr, detections):
-        """Color-coded bounding boxes: Blue=Worker, Green=Compliant, Red=Violation."""
+        """Draw resolution-adaptive, high-contrast bounding boxes and filled label pills."""
         annotated = frame_bgr.copy()
+        h, w = annotated.shape[:2]
+
+        box_thickness = max(3, int(round(max(h, w) / 320)))
+        font_scale = max(0.65, max(h, w) / 1400.0)
+        text_thickness = max(2, int(round(font_scale * 2.2)))
+        pad_x = max(6, int(round(font_scale * 8)))
+        pad_y = max(5, int(round(font_scale * 7)))
+
         color_map = {
-            "Worker": (235, 130, 50),        # Blue (BGR)
-            "Compliant PPE": (60, 180, 75),  # Green (BGR)
-            "Violation": (45, 45, 230),      # Red (BGR)
-            "Auxiliary": (160, 160, 160),
+            "Worker": (235, 99, 37),         # Bright Electric Blue (BGR)
+            "Compliant PPE": (74, 163, 22),  # Vivid Emerald Green (BGR)
+            "Violation": (38, 38, 220),      # Vivid Crimson Red (BGR)
+            "Equipment": (6, 119, 217),      # Warm Amber (BGR)
+            "Auxiliary": (6, 119, 217),      # Warm Amber (BGR) for forklift
         }
 
+        person_counter = 0
         for det in detections:
-            x1, y1, x2, y2 = [int(v) for v in det["box"]]
-            color = color_map.get(det["category"], (200, 200, 200))
+            x1, y1, x2, y2 = [int(round(v)) for v in det["box"]]
+            x1, y1 = max(0, x1), max(0, y1)
+            x2, y2 = min(w - 1, x2), min(h - 1, y2)
 
-            if det["class"] == WORKER_CLASS and det.get("track_id") is not None:
-                label = f"Worker #{det['track_id']} ({det['confidence']:.2f})"
+            if det["class"] == "forklift":
+                color = color_map["Equipment"]
+            else:
+                color = color_map.get(det["category"], (200, 200, 200))
+
+            if det["class"] == WORKER_CLASS:
+                person_counter += 1
+                w_num = (
+                    det.get("track_id")
+                    if det.get("track_id") is not None
+                    else (det.get("worker_id") if det.get("worker_id") is not None else person_counter)
+                )
+                label = f"Worker #{w_num} ({det['confidence']:.2f})"
             elif det.get("worker_id") is not None:
                 label = f"{det['class']} [W#{det['worker_id']}] {det['confidence']:.2f}"
             else:
                 label = f"{det['class']} {det['confidence']:.2f}"
 
-            cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
-            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.52, 1)
-            y_text = max(y1 - 6, th + 6)
-            cv2.rectangle(annotated, (x1, y_text - th - 4), (x1 + tw + 6, y_text + 2), color, -1)
+            cv2.rectangle(annotated, (x1, y1), (x2, y2), color, box_thickness, cv2.LINE_AA)
+
+            (tw, th), baseline = cv2.getTextSize(
+                label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, text_thickness
+            )
+            pill_h = th + baseline + (2 * pad_y)
+            pill_w = tw + (2 * pad_x)
+
+            # Place pill above box; fall back to inside top-left if near y=0
+            if y1 - pill_h >= 0:
+                pill_y1 = y1 - pill_h
+                pill_y2 = y1
+            else:
+                pill_y1 = y1
+                pill_y2 = min(h, y1 + pill_h)
+
+            pill_x1 = max(0, min(x1, max(0, w - pill_w)))
+            pill_x2 = min(w, pill_x1 + pill_w)
+
+            cv2.rectangle(annotated, (pill_x1, pill_y1), (pill_x2, pill_y2), color, -1)
             cv2.putText(
                 annotated,
                 label,
-                (x1 + 3, y_text - 2),
+                (pill_x1 + pad_x, pill_y1 + pad_y + th),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.52,
+                font_scale,
                 (255, 255, 255),
-                1,
+                text_thickness,
                 cv2.LINE_AA,
             )
 
